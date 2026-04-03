@@ -1,0 +1,537 @@
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+-----------------------------------------------
+-- CONFIG
+-----------------------------------------------
+local CONFIG = {
+    CROSSHAIR_RADIUS  = 120,
+    RAY_LENGTH        = 500,
+    DRAG_THRESHOLD    = 5,
+    TOGGLE_COOLDOWN   = 0.2,
+    HOTKEY            = Enum.KeyCode.Q,
+    CAM_MIN_HEIGHT    = 3,
+    CAM_HEIGHT_OFFSET = 0.5,
+}
+
+-----------------------------------------------
+-- WINDUI
+-----------------------------------------------
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+
+local Window = WindUI:CreateWindow({
+    Title  = "WeScript",
+    Icon   = "crosshair",
+    Folder = "WeScript",
+    OpenButton = {
+        Title      = "WeScript",
+        Enabled    = true,
+        Draggable  = true,
+        OnlyMobile = false,
+    },
+})
+
+-----------------------------------------------
+-- ABAS
+-----------------------------------------------
+local TabLock = Window:Tab({
+    Title = "Lock-On",
+    Icon  = "crosshair",
+})
+
+local TabConfig = Window:Tab({
+    Title = "Config",
+    Icon  = "settings",
+})
+
+-----------------------------------------------
+-- GUI DO LOCK-ON
+-----------------------------------------------
+local gui = Instance.new("ScreenGui")
+gui.ResetOnSpawn = false
+gui.Enabled = false
+gui.Parent = player.PlayerGui
+
+local main = Instance.new("Frame")
+main.Size = UDim2.new(0, 71, 0, 71)
+main.Position = UDim2.new(0.8, 0, 0.45, 0)
+main.BackgroundTransparency = 1
+main.BorderSizePixel = 0
+main.ZIndex = 1
+main.Parent = gui
+
+local bgImage = Instance.new("ImageLabel")
+bgImage.Size = UDim2.new(1, 0, 1, 0)
+bgImage.Position = UDim2.new(0, 0, 0, 0)
+bgImage.BackgroundTransparency = 1
+bgImage.Image = "rbxassetid://6256840888"
+bgImage.ScaleType = Enum.ScaleType.Fit
+bgImage.ZIndex = 2
+bgImage.Parent = main
+
+local inner = Instance.new("Frame")
+inner.Size = UDim2.new(1, 0, 1, 0)
+inner.Position = UDim2.new(0, 0, 0, 0)
+inner.BackgroundTransparency = 1
+inner.BorderSizePixel = 0
+inner.ZIndex = 3
+inner.Parent = main
+
+local label = Instance.new("ImageLabel")
+label.Size = UDim2.new(0.95, 0, 0.95, 0)
+label.Position = UDim2.new(0.025, 0, 0.025, 0)
+label.BackgroundTransparency = 1
+label.Image = "rbxassetid://115447888218702"
+label.ImageColor3 = Color3.fromRGB(255, 255, 255)
+label.ImageTransparency = 0.3
+label.ScaleType = Enum.ScaleType.Fit
+label.ZIndex = 4
+label.Parent = inner
+
+-----------------------------------------------
+-- SALVAR / CARREGAR POSIÇÃO
+-----------------------------------------------
+local buttonLocked = false
+
+local function savePosition()
+    local pos = main.AbsolutePosition
+    local data = string.format("%d,%d", math.round(pos.X), math.round(pos.Y))
+    if writefile then
+        pcall(function()
+            writefile("WeScript_pos.txt", data)
+        end)
+    end
+end
+
+local function loadPosition()
+    if readfile then
+        local ok, data = pcall(readfile, "WeScript_pos.txt")
+        if ok and data then
+            local x, y = data:match("(-?%d+),(-?%d+)")
+            if x and y then
+                local viewport = camera.ViewportSize
+                local sx = math.clamp(tonumber(x), 0, viewport.X - 71)
+                local sy = math.clamp(tonumber(y), 0, viewport.Y - 71)
+                main.Position = UDim2.new(0, sx, 0, sy)
+            end
+        end
+    end
+end
+
+-- Carrega posição salva ao iniciar
+task.defer(loadPosition)
+
+-----------------------------------------------
+-- HIGHLIGHT DO ALVO
+-----------------------------------------------
+local currentBillboard = nil
+
+local function removeBillboard()
+    if currentBillboard then
+        currentBillboard:Destroy()
+        currentBillboard = nil
+    end
+end
+
+local function createBillboard(targetChar)
+    removeBillboard()
+    local root = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+
+    local billboard = Instance.new("BillboardGui")
+    billboard.Size = UDim2.new(0, 150, 0, 150)
+    billboard.StudsOffset = Vector3.new(0, 1, 0)
+    billboard.AlwaysOnTop = true
+    billboard.Adornee = root
+    billboard.Parent = root
+
+    local image = Instance.new("ImageLabel")
+    image.Size = UDim2.new(1, 0, 1, 0)
+    image.BackgroundTransparency = 1
+    image.Image = "rbxassetid://115447888218702"
+    image.ImageTransparency = 0.5
+    image.ScaleType = Enum.ScaleType.Stretch
+    image.Parent = billboard
+
+    currentBillboard = billboard
+end
+
+-----------------------------------------------
+-- HELPERS DE UI
+-----------------------------------------------
+local function setUIOn(targetChar)
+    bgImage.Image = "rbxassetid://100697281179089"
+    label.Image = "rbxassetid://130174521762972"
+    label.ImageTransparency = 0
+    if targetChar then
+        createBillboard(targetChar)
+    end
+end
+
+local function setUIOff()
+    bgImage.Image = "rbxassetid://6256840888"
+    label.Image = "rbxassetid://115447888218702"
+    label.ImageTransparency = 0.3
+    removeBillboard()
+end
+
+-----------------------------------------------
+-- DRAG (sem mover câmera)
+-----------------------------------------------
+local dragging = false
+local dragMoved = false
+local dragInput
+local dragStart
+local startPos
+
+local function clampPosition(pos)
+    local viewport = camera.ViewportSize
+    local sizeX = main.AbsoluteSize.X
+    local sizeY = main.AbsoluteSize.Y
+    return UDim2.new(
+        0, math.clamp(pos.X.Offset, 0, viewport.X - sizeX),
+        0, math.clamp(pos.Y.Offset, 0, viewport.Y - sizeY)
+    )
+end
+
+inner.InputBegan:Connect(function(input)
+    if buttonLocked then return end
+    if input.UserInputType == Enum.UserInputType.Touch
+    or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging  = true
+        dragMoved = false
+        dragStart = input.Position
+
+        local absPos = main.AbsolutePosition
+        main.Position = UDim2.new(0, absPos.X, 0, absPos.Y)
+        startPos = main.Position
+
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+
+inner.InputChanged:Connect(function(input)
+    if buttonLocked then return end
+    if input.UserInputType == Enum.UserInputType.Touch
+    or input.UserInputType == Enum.UserInputType.MouseMovement then
+        dragInput = input
+    end
+end)
+
+UIS.InputChanged:Connect(function(input)
+    if not dragging or buttonLocked then return end
+    if input == dragInput then
+        local delta = input.Position - dragStart
+        if delta.Magnitude > CONFIG.DRAG_THRESHOLD then
+            dragMoved = true
+        end
+        local newPos = UDim2.new(
+            startPos.X.Scale,
+            startPos.X.Offset + delta.X,
+            startPos.Y.Scale,
+            startPos.Y.Offset + delta.Y
+        )
+        main.Position = clampPosition(newPos)
+    end
+end)
+
+-- Bloqueia input de câmera durante drag
+local cameraBlockConnection
+UIS.InputBegan:Connect(function(input)
+    if dragging and (
+        input.UserInputType == Enum.UserInputType.Touch or
+        input.UserInputType == Enum.UserInputType.MouseMovement
+    ) then
+        input:Handled()
+    end
+end)
+
+-----------------------------------------------
+-- TARGET SYSTEM
+-----------------------------------------------
+local lockEnabled  = false
+local lockedTarget = nil
+local lastToggle   = 0
+
+local function isKnocked(char, humanoid)
+    if not char or not humanoid then return false end
+    if humanoid.PlatformStand then return true end
+    local state = humanoid:GetState()
+    if state == Enum.HumanoidStateType.Ragdoll
+    or state == Enum.HumanoidStateType.FallingDown
+    or state == Enum.HumanoidStateType.Dead
+    or state == Enum.HumanoidStateType.Physics then
+        return true
+    end
+    for _, name in ipairs({"Knocked", "Ragdoll", "KnockedDown", "Stunned"}) do
+        local val = char:FindFirstChild(name)
+        if val and val:IsA("BoolValue") and val.Value then
+            return true
+        end
+    end
+    return false
+end
+
+local function disableLock()
+    lockEnabled  = false
+    lockedTarget = nil
+    setUIOff()
+    removeBillboard()
+    local char = player.Character
+    if char then
+        local humanoid = char:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            humanoid.AutoRotate = true
+        end
+    end
+end
+
+-----------------------------------------------
+-- BUSCA ALVOS: jogadores E dummies
+-----------------------------------------------
+local function getTargetInCrosshair()
+    local closestChar     = nil
+    local closestDistance = math.huge
+
+    local screenCenter = Vector2.new(
+        camera.ViewportSize.X / 2,
+        camera.ViewportSize.Y / 2
+    )
+
+    local myChar = player.Character
+    local candidates = {}
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= player and p.Character then
+            table.insert(candidates, p.Character)
+        end
+    end
+
+    for _, model in ipairs(workspace:GetDescendants()) do
+        if model:IsA("Model") and model ~= myChar then
+            local humanoid = model:FindFirstChildOfClass("Humanoid")
+            local head     = model:FindFirstChild("Head")
+            local root     = model:FindFirstChild("HumanoidRootPart")
+            local isPlayerChar = false
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p.Character == model then
+                    isPlayerChar = true
+                    break
+                end
+            end
+            if humanoid and head and root and not isPlayerChar then
+                table.insert(candidates, model)
+            end
+        end
+    end
+
+    for _, char in ipairs(candidates) do
+        pcall(function()
+            local head     = char:FindFirstChild("Head")
+            local humanoid = char:FindFirstChildOfClass("Humanoid")
+            if not head or not humanoid or humanoid.Health <= 0 then return end
+
+            local screenPos, visible = camera:WorldToViewportPoint(head.Position)
+            if not visible then return end
+
+            local distance = (Vector2.new(screenPos.X, screenPos.Y) - screenCenter).Magnitude
+            if distance >= CONFIG.CROSSHAIR_RADIUS then return end
+
+            local rayOrigin = camera.CFrame.Position
+            local direction = (head.Position - rayOrigin).Unit * CONFIG.RAY_LENGTH
+
+            local params = RaycastParams.new()
+            params.FilterDescendantsInstances = {myChar}
+            params.FilterType = Enum.RaycastFilterType.Exclude
+
+            local result = workspace:Raycast(rayOrigin, direction, params)
+            if result and result.Instance then
+                local model = result.Instance:FindFirstAncestorOfClass("Model")
+                if model == char and distance < closestDistance then
+                    closestDistance = distance
+                    closestChar     = char
+                end
+            end
+        end)
+    end
+
+    return closestChar
+end
+
+local function toggle()
+    local now = tick()
+    if now - lastToggle < CONFIG.TOGGLE_COOLDOWN then return end
+    lastToggle = now
+
+    lockEnabled = not lockEnabled
+
+    if lockEnabled then
+        local targetChar = getTargetInCrosshair()
+        if targetChar then
+            lockedTarget = targetChar
+            setUIOn(targetChar)
+        else
+            lockEnabled = false
+            setUIOff()
+        end
+    else
+        disableLock()
+    end
+end
+
+-----------------------------------------------
+-- ABA LOCK-ON
+-----------------------------------------------
+TabLock:Toggle({
+    Title = "Ativar Lock-On",
+    Desc  = "Exibe o botão e ativa o sistema",
+    Callback = function(value)
+        if value then
+            gui.Enabled = true
+            WindUI:Notify({ Title = "WeScript", Content = "Lock-On ativado!", Duration = 3 })
+        else
+            gui.Enabled = false
+            if lockEnabled then disableLock() end
+            WindUI:Notify({ Title = "WeScript", Content = "Lock-On desativado.", Duration = 3 })
+        end
+    end,
+})
+
+-----------------------------------------------
+-- ABA CONFIG
+-----------------------------------------------
+TabConfig:Toggle({
+    Title = "Travar posição do botão",
+    Desc  = "Impede que o botão seja movido",
+    Callback = function(value)
+        buttonLocked = value
+        if value then
+            savePosition()
+            WindUI:Notify({
+                Title   = "WeScript",
+                Content = "Posição salva e travada!",
+                Duration = 3,
+            })
+        else
+            WindUI:Notify({
+                Title   = "WeScript",
+                Content = "Botão desbloqueado para mover.",
+                Duration = 3,
+            })
+        end
+    end,
+})
+
+-----------------------------------------------
+-- BOTÃO
+-----------------------------------------------
+inner.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        if dragMoved then return end
+        toggle()
+    end
+end)
+
+-----------------------------------------------
+-- TECLA DE ATALHO
+-----------------------------------------------
+UIS.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.KeyCode == CONFIG.HOTKEY then
+        toggle()
+    end
+end)
+
+-----------------------------------------------
+-- RESETAR AO JOGADOR SAIR
+-----------------------------------------------
+Players.PlayerRemoving:Connect(function(removedPlayer)
+    if lockedTarget and removedPlayer.Character == lockedTarget then
+        disableLock()
+    end
+end)
+
+-----------------------------------------------
+-- RENDER LOOP
+-----------------------------------------------
+RunService.RenderStepped:Connect(function()
+
+    local char = player.Character
+    if char then
+        local humanoid = char:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            if lockEnabled and not isKnocked(char, humanoid) then
+                humanoid.AutoRotate = false
+            else
+                humanoid.AutoRotate = true
+            end
+            if camera.CameraSubject ~= humanoid then
+                camera.CameraSubject = humanoid
+            end
+        end
+    end
+
+    if not lockEnabled or not lockedTarget then return end
+
+    local ok = pcall(function()
+        local targetChar = lockedTarget
+        local humanoid   = targetChar and targetChar:FindFirstChildOfClass("Humanoid")
+
+        if not targetChar or not targetChar.Parent
+        or not humanoid or humanoid.Health <= 0 then
+            disableLock()
+            return
+        end
+
+        local head = targetChar:FindFirstChild("Head")
+        if not head then return end
+
+        local myChar  = player.Character
+        local root    = myChar and myChar:FindFirstChild("HumanoidRootPart")
+        local myHuman = myChar and myChar:FindFirstChildOfClass("Humanoid")
+        if not root or not myHuman then return end
+
+        if isKnocked(myChar, myHuman) then return end
+
+        local pos       = root.Position
+        local targetPos = head.Position
+        root.CFrame = CFrame.new(pos, Vector3.new(targetPos.X, pos.Y, targetPos.Z))
+
+        -- Câmera só move se não estiver arrastando o botão
+        if not dragging then
+            local camPos      = camera.CFrame.Position
+            local minLookY    = root.Position.Y - CONFIG.CAM_MIN_HEIGHT
+            local clampedLook = Vector3.new(
+                head.Position.X,
+                math.max(head.Position.Y, minLookY),
+                head.Position.Z
+            )
+            local currentLook    = camPos + camera.CFrame.LookVector * 10
+            local smoothLook     = currentLook:Lerp(clampedLook, 0.15)
+            local elevatedCamPos = camPos + Vector3.new(0, CONFIG.CAM_HEIGHT_OFFSET, 0)
+            camera.CFrame = CFrame.new(elevatedCamPos, smoothLook)
+        end
+    end)
+
+    if not ok then
+        disableLock()
+    end
+end)
+
+-----------------------------------------------
+-- LIMPEZA AO SAIR
+-----------------------------------------------
+player.AncestryChanged:Connect(function()
+    if not player.Parent then
+        gui:Destroy()
+    end
+end)
